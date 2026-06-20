@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Dota VPK Editor</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main class="app-shell">
+      <section class="hero">
+        <div>
+          <p class="eyebrow">Dota 2 · pak01_dir.vpk</p>
+          <h1>Dota2 本地修改工具</h1>
+          <p class="subtitle">选择 Steam 文件夹后，自动读取默认 Dota 2 路径，只处理 scripts/npc。</p>
+        </div>
+        <div class="hero-actions">
+          <div class="hero-buttons">
+            <button id="showGuide" class="animal-btn small">使用说明</button>
+            <button id="showVersion" class="animal-btn small">版本说明</button>
+          </div>
+          <div class="status-pill" id="cliStatus">检查 VPKEdit CLI</div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-title">
+          <div>
+            <h2>Steam 路径</h2>
+            <p id="steamPath">还没有选择 Steam 文件夹</p>
+          </div>
+          <button id="chooseSteam" class="animal-btn primary">选择 Steam</button>
+        </div>
+        <div class="path-box" id="pakPath">pak01_dir.vpk 路径会显示在这里</div>
+      </section>
+
+      <section class="grid">
+        <article class="panel">
+          <div class="panel-title compact">
+            <div>
+              <h2>解压位置</h2>
+              <p id="workRoot">等待解压</p>
+            </div>
+            <button id="chooseWorkRoot" class="animal-btn">选择解压位置</button>
+          </div>
+          <div class="button-row">
+            <button id="extractNpc" class="animal-btn primary">解压 scripts/npc</button>
+            <button id="openFolder" class="animal-btn">打开文件夹</button>
+            <button id="savePak" class="animal-btn danger">保存并打包回去</button>
+          </div>
+          <div class="file-list" id="fileList"></div>
+        </article>
+
+        <aside class="panel">
+          <div class="panel-title compact">
+            <div>
+              <h2>备份与恢复</h2>
+              <p>只有点击创建备份时才会备份；写回和恢复不会自动备份。</p>
+            </div>
+            <button id="createBackup" class="animal-btn">创建备份</button>
+          </div>
+          <div id="backupList" class="backup-list"></div>
+        </aside>
+      </section>
+
+      <section class="log-panel">
+        <div class="log-title">运行日志</div>
+        <pre id="log"></pre>
+      </section>
+    </main>
+
+    <div class="modal-backdrop" id="modalBackdrop" hidden>
+      <section class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+        <div class="modal-head">
+          <h2 id="modalTitle"></h2>
+          <button id="closeModal" class="icon-btn" aria-label="关闭">×</button>
+        </div>
+        <div id="modalBody" class="modal-body"></div>
+      </section>
+    </div>
+    <script src="./renderer.js"></script>
+  </body>
+</html>
