@@ -51,21 +51,20 @@ function renderFiles(files) {
     return;
   }
 
-  list.innerHTML = files
-    .map((file) => {
-      const action = file.editable
-        ? `<button class="mini-btn" data-open="${encodeURIComponent(file.fullPath)}">编辑</button>`
-        : '<span class="tag">只读</span>';
-      return `<div class="file-row"><span>${file.relativePath}</span>${action}</div>`;
-    })
-    .join('');
-
-  list.querySelectorAll('[data-open]').forEach((button) => {
-    button.addEventListener('click', () => {
-      const filePath = decodeURIComponent(button.dataset.open);
-      run('调用 Notepad', () => window.dotaVpk.openNotepad(filePath).then(() => state.current));
+  list.replaceChildren(...files.map((file) => {
+    const row = document.createElement('div');
+    row.className = 'file-row';
+    const label = document.createElement('span');
+    label.textContent = file.relativePath;
+    const action = document.createElement(file.editable ? 'button' : 'span');
+    action.className = file.editable ? 'mini-btn' : 'tag';
+    action.textContent = file.editable ? '编辑' : '只读';
+    if (file.editable) action.addEventListener('click', () => {
+      run('调用 Notepad', () => window.dotaVpk.openNotepad(file.fullPath).then(() => state.current));
     });
-  });
+    row.append(label, action);
+    return row;
+  }));
 }
 
 function showModal(title, html) {
@@ -84,8 +83,8 @@ function showGuide() {
     `<ol>
       <li>选择 Steam 根目录，工具会自动定位 Dota 2 的 pak01_dir.vpk。</li>
       <li>选择解压位置，后续启动会默认使用上一次选择。</li>
-      <li>点击“解压 scripts/npc”，在文件列表里点“编辑”修改 txt 文件。</li>
-      <li>需要回滚点时，先点“创建备份”。保存和恢复不会自动备份。</li>
+      <li>每次解压都会新建专用子目录，之前的文件不会被覆盖。请在最新解压结果里编辑，不要移除原有文件。</li>
+      <li>需要长期备份时，先点“创建备份”。旧版无校验清单的备份不支持自动恢复。</li>
       <li>确认修改后点击“保存并打包回去”。</li>
     </ol>`
   );
@@ -119,8 +118,9 @@ function renderBackups(backups) {
 
   list.innerHTML = backups
     .map(
-      (backup) =>
-        `<div class="backup-row"><span>${backup.name}</span><button class="mini-btn restore" data-restore="${backup.name}">恢复</button></div>`
+      (backup) => backup.restorable
+        ? `<div class="backup-row"><span>${backup.name}</span><button class="mini-btn restore" data-restore="${backup.name}">恢复</button></div>`
+        : `<div class="backup-row"><span>${backup.name}</span><span class="tag">无校验清单</span></div>`
     )
     .join('');
 

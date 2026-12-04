@@ -1,10 +1,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const { createBackup } = require('./safety');
 
 const TARGET_VPK_DIRECTORY = 'scripts/npc/';
 
 function getDotaPaths(steamRoot) {
-  const root = String(steamRoot || '').trim().replace(/[\\/]+$/, '');
+  const root = normalizePreferencePath(steamRoot);
   const pakDir = path.win32.join(
     root,
     'steamapps',
@@ -61,7 +63,9 @@ function normalizeVpkPath(value) {
 }
 
 function normalizePreferencePath(value) {
-  return String(value || '').trim().replace(/[\\/]+$/, '');
+  const input = String(value || '').trim();
+  const root = path.win32.parse(input).root;
+  return input.length <= root.length ? input : input.replace(/[\\/]+$/, '');
 }
 
 function normalizeUserPreferences(value) {
@@ -103,8 +107,8 @@ function timestampForBackup(date = new Date()) {
 }
 
 function parseBackupName(name) {
-  const match = /^pak01_backup_(\d{8}_\d{6})$/.exec(name);
-  if (!match) {
+  const match = /^pak01_backup_(\d{8}_\d{6})(?:_[0-9a-f]{32})?$/.exec(name);
+  if (!match || match[0] !== name) {
     return null;
   }
   return { name, timestamp: match[1] };
@@ -127,19 +131,9 @@ function listPakFiles(pakDir) {
 }
 
 async function createPakBackup(paths, date = new Date()) {
-  const backupName = `pak01_backup_${timestampForBackup(date)}`;
-  const backupDir = path.join(paths.backupRoot, backupName);
-  await fs.promises.mkdir(backupDir, { recursive: true });
-
-  const pakFiles = listPakFiles(paths.pakDir);
-  if (pakFiles.length === 0) {
-    throw new Error('没有找到 pak01*.vpk，不能创建备份。');
-  }
-
-  for (const file of pakFiles) {
-    await fs.promises.copyFile(path.join(paths.pakDir, file), path.join(backupDir, file));
-  }
-  return { name: backupName, timestamp: backupName.replace('pak01_backup_', ''), path: backupDir };
+  const timestamp = timestampForBackup(date);
+  const name = `pak01_backup_${timestamp}_${randomUUID().replace(/-/g, '')}`;
+  return { name, timestamp, path: await createBackup(paths, name) };
 }
 
 module.exports = {

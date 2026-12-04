@@ -7,19 +7,33 @@ const path = require('node:path');
 const {
   TARGET_VPK_DIRECTORY,
   createPakBackup,
-  findNpcContentFolder,
   getDotaPaths,
-  getNpcFolder,
-  isEditableNpcTextFile,
-  listPakFiles,
   normalizeUserPreferences,
+  normalizePreferencePath,
   parseBackupName,
   sortBackupsNewestFirst,
 } = require('./core');
+const { extractWorkspace, extractionRecord, validateWorkspace, restoreBackup, writeBack, manifestName } = require('./safety');
 
 let mainWindow;
 let selectedSteamRoot = '';
 let selectedWorkRoot = '';
+let activeExtraction = null;
+let operationRunning = false;
+
+function exclusive(handler) {
+  return async (...args) => {
+    if (operationRunning) throw new Error('已有文件操作在进行，请稍后再试。');
+    operationRunning = true;
+    try { return await handler(...args); }
+    finally { operationRunning = false; }
+  };
+}
+
+function selectedPaths() {
+  if (!selectedSteamRoot) throw new Error('请先选择 Steam 根目录。');
+  return getDotaPaths(selectedSteamRoot);
+}
 
 function preferencesPath() {
   return path.join(app.getPath('userData'), 'preferences.json');
@@ -28,9 +42,11 @@ function preferencesPath() {
 async function loadPreferences() {
   try {
     const raw = await fs.readFile(preferencesPath(), 'utf8');
-    const preferences = normalizeUserPreferences(JSON.parse(raw));
+    const data = JSON.parse(raw);
+    const preferences = normalizeUserPreferences(data);
     selectedSteamRoot = preferences.steamRoot;
     selectedWorkRoot = preferences.workRoot;
+    activeExtraction = data?.activeExtraction ?? null;
   } catch (error) {
     if (error.code !== 'ENOENT' && error.name !== 'SyntaxError') {
       throw error;
@@ -44,7 +60,13 @@ async function savePreferences() {
     workRoot: selectedWorkRoot,
   });
   await fs.mkdir(path.dirname(preferencesPath()), { recursive: true });
-  await fs.writeFile(preferencesPath(), JSON.stringify(preferences, null, 2));
+  const temp = `${preferencesPath()}.tmp`;
+  try {
+    await fs.writeFile(temp, JSON.stringify({ ...preferences, activeExtraction }, null, 2));
+    await fs.rename(temp, preferencesPath());
+  } finally {
+    await fs.rm(temp, { force: true }).catch(() => {});
+  }
 }
 
 function createWindow() {
@@ -66,7 +88,8 @@ function createWindow() {
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 }
 
-app.whenReady().then(async () => {
+if (!app.requestSingleInstanceLock()) app.quit();
+else app.whenReady().then(async () => {
   await loadPreferences();
   createWindow();
 });
@@ -133,9 +156,8 @@ function runVpkEdit(args) {
   });
 }
 
-async function copyDirectory(source, target) {
-  await fs.mkdir(target, { recursive: true });
-  await fs.cp(source, target, { recursive: true, force: true });
+function unpackNpc(pakFile, output) {
+  return runVpkEdit([pakFile, '--extract', TARGET_VPK_DIRECTORY, '--output', output, '--no-progress']);
 }
 
 async function readState() {
@@ -162,55 +184,30 @@ async function readState() {
 }
 
 async function listWorkFiles() {
-  const root = workRoot();
-  const files = [];
-
-  async function walk(dir) {
-    if (!fsSync.existsSync(dir)) {
-      return;
-    }
-    const entries = await fs.readdir(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      const fullPath = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        await walk(fullPath);
-      } else if (entry.isFile()) {
-        files.push({
-          name: entry.name,
-          fullPath,
-          relativePath: path.relative(root, fullPath).replace(/\\/g, '/'),
-          editable: isEditableNpcTextFile(root, fullPath),
-        });
-      }
-    }
-  }
-
-  await walk(root);
-  return files.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+  const session = await validateWorkspace(workRoot(), activeExtraction).catch(() => null);
+  if (!session) return [];
+  return session.files.map((name) => ({
+    name: path.basename(name),
+    fullPath: path.join(session.npcFolder, name),
+    relativePath: `scripts/npc/${name.split(path.sep).join('/')}`,
+    editable: path.extname(name).toLowerCase() === '.txt',
+  }));
 }
 
 async function listBackups(paths) {
-  if (!fsSync.existsSync(paths.backupRoot)) {
-    return [];
-  }
+  if (!fsSync.existsSync(paths.backupRoot)) return [];
   const entries = await fs.readdir(paths.backupRoot, { withFileTypes: true });
-  return sortBackupsNewestFirst(
-    entries
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => parseBackupName(entry.name))
-      .filter(Boolean)
-  );
-}
-
-async function removeCurrentPakFiles(paths) {
-  for (const file of listPakFiles(paths.pakDir)) {
-    await fs.rm(path.join(paths.pakDir, file), { force: true });
+  const backups = entries.filter((entry) => entry.isDirectory()).map((entry) => parseBackupName(entry.name)).filter(Boolean);
+  for (const backup of backups) {
+    const manifest = await fs.lstat(path.join(paths.backupRoot, backup.name, manifestName)).catch(() => null);
+    backup.restorable = Boolean(manifest?.isFile());
   }
+  return sortBackupsNewestFirst(backups);
 }
 
 ipcMain.handle('state:get', readState);
 
-ipcMain.handle('steam:choose', async () => {
+ipcMain.handle('steam:choose', exclusive(async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
     title: '选择 Steam 文件夹',
     properties: ['openDirectory'],
@@ -218,12 +215,14 @@ ipcMain.handle('steam:choose', async () => {
   if (result.canceled || result.filePaths.length === 0) {
     return readState();
   }
-  selectedSteamRoot = result.filePaths[0];
+  const root = normalizePreferencePath(result.filePaths[0]);
+  if (selectedSteamRoot !== root) activeExtraction = null;
+  selectedSteamRoot = root;
   await savePreferences();
   return readState();
-});
+}));
 
-ipcMain.handle('work:choose', async () => {
+ipcMain.handle('work:choose', exclusive(async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
     title: '选择解压位置',
     properties: ['openDirectory', 'createDirectory'],
@@ -231,11 +230,12 @@ ipcMain.handle('work:choose', async () => {
   if (result.canceled || result.filePaths.length === 0) {
     return readState();
   }
-  selectedWorkRoot = result.filePaths[0];
-  await fs.mkdir(getNpcFolder(workRoot()), { recursive: true });
+  const root = normalizePreferencePath(result.filePaths[0]);
+  if (selectedWorkRoot !== root) activeExtraction = null;
+  selectedWorkRoot = root;
   await savePreferences();
   return readState();
-});
+}));
 
 ipcMain.handle('app:get-info', () => ({
   name: app.getName(),
@@ -243,72 +243,62 @@ ipcMain.handle('app:get-info', () => ({
   preferencesPath: preferencesPath(),
 }));
 
-ipcMain.handle('npc:extract', async () => {
-  const paths = getDotaPaths(selectedSteamRoot);
-  if (!fsSync.existsSync(paths.pakFile)) {
-    throw new Error(`找不到 ${paths.pakFile}`);
-  }
-
-  await fs.rm(workRoot(), { recursive: true, force: true });
-  await fs.mkdir(workRoot(), { recursive: true });
-  await runVpkEdit([paths.pakFile, '--extract', TARGET_VPK_DIRECTORY, '--output', workRoot(), '--no-progress']);
+ipcMain.handle('npc:extract', exclusive(async () => {
+  const paths = selectedPaths();
+  await fs.access(paths.pakFile);
+  const root = workRoot();
+  const previous = activeExtraction;
+  const extraction = await extractWorkspace(root, (output) => unpackNpc(paths.pakFile, output));
+  activeExtraction = extractionRecord(root, extraction);
+  try { await savePreferences(); }
+  catch (error) { activeExtraction = previous; throw error; }
   return readState();
-});
+}));
 
-ipcMain.handle('npc:open-folder', async () => {
-  await fs.mkdir(workRoot(), { recursive: true });
-  return shell.openPath(findNpcContentFolder(workRoot()) || getNpcFolder(workRoot()));
-});
+ipcMain.handle('npc:open-folder', exclusive(async () => {
+  const root = workRoot();
+  const session = await validateWorkspace(root, activeExtraction).catch(() => null);
+  await fs.mkdir(root, { recursive: true });
+  const error = await shell.openPath(session?.npcFolder ?? root);
+  if (error) throw new Error(error);
+}));
 
-ipcMain.handle('npc:open-notepad', async (_event, filePath) => {
-  if (!isEditableNpcTextFile(workRoot(), filePath)) {
-    throw new Error('只能用 Notepad 打开 scripts/npc 下面的 .txt 文件。');
+ipcMain.handle('npc:open-notepad', exclusive(async (_event, filePath) => {
+  const session = await validateWorkspace(workRoot(), activeExtraction);
+  if (typeof filePath !== 'string' || path.extname(filePath).toLowerCase() !== '.txt' ||
+      !session.files.some((file) => path.join(session.npcFolder, file) === filePath)) {
+    throw new Error('只能用 Notepad 打开当前解压目录里的 .txt 文件。');
   }
-  childProcess.spawn('notepad.exe', [filePath], {
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: false,
-  }).unref();
+  await new Promise((resolve, reject) => {
+    const child = childProcess.spawn('notepad.exe', [filePath], {
+      detached: true, stdio: 'ignore', windowsHide: false,
+    });
+    child.once('error', reject);
+    child.once('spawn', () => { child.unref(); resolve(); });
+  });
   return true;
-});
+}));
 
-ipcMain.handle('npc:save', async () => {
-  const paths = getDotaPaths(selectedSteamRoot);
-  const npcFolder = findNpcContentFolder(workRoot());
-  if (!fsSync.existsSync(npcFolder)) {
-    throw new Error('还没有找到解压出来的 scripts/npc 内容，不能写回。');
-  }
-  await runVpkEdit([
-    paths.pakFile,
-    '--remove-dir',
-    TARGET_VPK_DIRECTORY,
-    '--add-dir',
-    npcFolder,
-    TARGET_VPK_DIRECTORY,
-    '--output',
-    paths.pakDir,
-    '--no-progress',
-  ]);
+ipcMain.handle('npc:save', exclusive(async () => {
+  await writeBack(selectedPaths(), workRoot(), activeExtraction, {
+    extract: unpackNpc,
+    repack: (pakFile, npcFolder, output) => runVpkEdit([
+      pakFile, '--remove-dir', TARGET_VPK_DIRECTORY,
+      '--add-dir', npcFolder, TARGET_VPK_DIRECTORY, '--output', output, '--no-progress',
+    ]),
+  });
   return readState();
-});
+}));
 
-ipcMain.handle('backup:create', async () => {
-  const paths = getDotaPaths(selectedSteamRoot);
-  await createPakBackup(paths);
+ipcMain.handle('backup:create', exclusive(async () => {
+  await createPakBackup(selectedPaths());
   return readState();
-});
+}));
 
-ipcMain.handle('backup:restore', async (_event, backupName) => {
-  const paths = getDotaPaths(selectedSteamRoot);
-  const parsed = parseBackupName(backupName);
-  if (!parsed) {
-    throw new Error('备份名称不合法。');
-  }
-  const backupDir = path.join(paths.backupRoot, parsed.name);
-  if (!fsSync.existsSync(backupDir)) {
-    throw new Error('备份不存在。');
-  }
-  await removeCurrentPakFiles(paths);
-  await copyDirectory(backupDir, paths.pakDir);
+ipcMain.handle('backup:restore', exclusive(async (_event, backupName) => {
+  const paths = selectedPaths();
+  const parsed = typeof backupName === 'string' && parseBackupName(backupName);
+  if (!parsed) throw new Error('备份名称不合法。');
+  await restoreBackup(paths, path.join(paths.backupRoot, parsed.name));
   return readState();
-});
+}));

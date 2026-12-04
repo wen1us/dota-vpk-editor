@@ -152,14 +152,12 @@ describe('createPakBackup', () => {
       new Date('2026-06-18T12:34:56')
     );
 
-    assert.deepEqual(backup, {
-      name: 'pak01_backup_20260618_123456',
-      timestamp: '20260618_123456',
-      path: path.join(backupRoot, 'pak01_backup_20260618_123456'),
-    });
+    assert.match(backup.name, /^pak01_backup_20260618_123456_[0-9a-f]{32}$/);
+    assert.deepEqual(parseBackupName(backup.name), { name: backup.name, timestamp: '20260618_123456' });
+    assert.equal(backup.path, path.join(backupRoot, backup.name));
     assert.deepEqual(
       fs.readdirSync(backup.path).sort(),
-      ['pak01_000.vpk', 'pak01_dir.vpk']
+      ['manifest.json', 'pak01_000.vpk', 'pak01_dir.vpk']
     );
     assert.equal(fs.readFileSync(path.join(backup.path, 'pak01_dir.vpk'), 'utf8'), 'dir');
     assert.equal(fs.existsSync(path.join(backup.path, 'pak02_dir.vpk')), false);
